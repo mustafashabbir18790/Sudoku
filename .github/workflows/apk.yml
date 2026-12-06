@@ -18,7 +18,7 @@ jobs:
       - name: Prepare web files
         run: |
           mkdir www
-          cp index.html engine.js sw.js manifest.json icon-192.png icon-512.png www/
+          cp *.html *.js *.json *.png www/
       - name: Create Capacitor Android project
         run: |
           npm init -y
