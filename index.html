@@ -159,7 +159,7 @@ td:last-child,th:last-child{text-align:right}
   <div class="top"><button onclick="go('home')">←</button><h2 style="margin:0">Settings</h2><span></span></div>
   <div class="card"><b>Game options</b>
     <div class="row" style="margin-top:10px"><button id="optTheme" onclick="toggleTheme()"></button></div>
-    <div class="row" style="margin-top:8px"><button id="optDup" onclick="toggleOpt('dup')"></button><button id="optAdv" onclick="toggleOpt('adv')"></button></div></div>
+    <div class="row" style="margin-top:8px"><button id="optDup" onclick="toggleOpt('dup')"></button></div></div>
   <label>Your name</label><input id="setName" maxlength="14">
   <label>Firebase database URL</label><input id="setDb" placeholder="https://xxxx-default-rtdb.firebaseio.com">
   <label>Game web link (used for invites inside the APK)</label><input id="setSite" placeholder="https://YOURNAME.github.io/sudoku/">
@@ -404,7 +404,7 @@ let me = LS.get('me', null);
 if (!me) { me = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: '' }; LS.set('me', me); }
 let cfg = LS.get('cfg', { db: '', group: '' });
 if (!cfg.db && DB0) cfg.db = DB0;
-let opt = Object.assign({ theme: null, dup: true, adv: true }, LS.get('opt', {}));
+let opt = Object.assign({ theme: null, dup: true }, LS.get('opt', {}));
 let prog = LS.get('prog', {});      // key -> {t:bestFinalSeconds, s:bestStars}; keys: "5" classic, "d5" diagonal, "k5" killer, "D20261206" daily
 let MODE = LS.get('mode', 'classic');
 let G = null, timer = null, screen = 'home', page = 0, curTier = 0, lastTab = 'all', raceDismissed = LS.get('rd', '');
@@ -429,7 +429,7 @@ function applyTheme() {
   document.querySelector('meta[name=theme-color]').content = th === 'light' ? '#f1f5f9' : '#0f172a';
   $('#btnTheme').textContent = th === 'light' ? '🌙' : '☀️';
   $('#optTheme').textContent = 'Theme: ' + (th === 'light' ? 'Light ☀️' : 'Dark 🌙') + ' (tap to switch)';
-  $('#optDup').textContent = 'Duplicates: ' + (opt.dup ? 'On' : 'Off'); $('#optAdv').textContent = 'Auto-advance: ' + (opt.adv ? 'On' : 'Off');
+  $('#optDup').textContent = 'Duplicates: ' + (opt.dup ? 'On' : 'Off');
 }
 function toggleTheme() { opt.theme = curTheme() === 'light' ? 'dark' : 'light'; LS.set('opt', opt); applyTheme(); }
 function toggleOpt(k) { opt[k] = !opt[k]; LS.set('opt', opt); applyTheme(); if (G) render(); }
@@ -565,7 +565,6 @@ function render() {
 function startTimer() { clearInterval(timer); timer = setInterval(() => { if (G && !G.done && !G.paused && screen === 'game' && !document.hidden) { G.time++; $('#gTime').textContent = fmt(G.time); if (G.time % 5 === 0) saveCur(); } }, 1000); }
 function saveCur() { if (G && !G.done && !G.race) LS.set('cur', { mode: G.mode, level: G.n, vals: [...G.vals], notes: [...G.notes], mist: G.mist, hints: G.hints, time: G.time }); }
 function pushUndo(i) { G.undo.push([[i, G.vals[i], G.notes[i]]]); if (G.undo.length > 200) G.undo.shift(); }
-function nextEmpty(from) { for (let k = 1; k <= 81; k++) { const j = (from + k) % 81; if (!G.vals[j]) return j; } return -1; }
 function dropNotes(i, d) { for (const j of G.peers[i]) G.notes[j] &= ~(1 << d); }
 function input(d) {
   if (!G || G.done || G.paused || G.sel < 0) return;
@@ -574,7 +573,7 @@ function input(d) {
   else {
     pushUndo(i); G.vals[i] = d; G.notes[i] = 0;
     if (d !== G.sol[i]) { G.mist++; if (navigator.vibrate) navigator.vibrate(60); if (G.mist >= MAXM) { render(); return lose(); } }
-    else { dropNotes(i, d); if (opt.adv) { const nx = nextEmpty(i); if (nx >= 0) G.sel = nx; } }
+    else dropNotes(i, d);
   }
   render(); saveCur(); checkWin(); raceReport();
 }
@@ -604,7 +603,6 @@ function hint() {
   if (i < 0 || G.vals[i] === G.sol[i]) { const c = []; for (let k = 0; k < 81; k++) if (G.vals[k] !== G.sol[k]) c.push(k); if (!c.length) return; i = c[0]; }
   pushUndo(i); G.vals[i] = G.sol[i]; G.notes[i] = 0; G.sel = i; G.hints++;
   dropNotes(i, G.sol[i]);
-  if (opt.adv) { const nx = nextEmpty(i); if (nx >= 0) G.sel = nx; }
   render(); saveCur(); checkWin(); raceReport();
 }
 function togglePause() { if (!G || G.done) return; G.paused = !G.paused; $('#board').style.visibility = G.paused ? 'hidden' : 'visible'; $('#btnPause').textContent = G.paused ? '▶' : '⏸'; }
