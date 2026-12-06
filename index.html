@@ -90,6 +90,7 @@ td:last-child,th:last-child{text-align:right}
 </style>
 </head>
 <body>
+<script>window.onerror=function(m,s,l){var d=document.createElement('div');d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99;background:#b91c1c;color:#fff;padding:8px;font:12px sans-serif;user-select:text';d.textContent='Error: '+m+' ('+String(s||'').split('/').pop()+':'+l+')';document.body.appendChild(d);};</script>
 
 <!-- HOME -->
 <section class="screen on" id="s-home">
@@ -165,8 +166,9 @@ td:last-child,th:last-child{text-align:right}
   <label>Squad code</label><input id="setGroup" maxlength="12" placeholder="e.g. K7Q2M" style="text-transform:uppercase">
   <div class="row" style="margin-top:12px"><button class="primary" onclick="saveSettings()">Save</button><button onclick="newSquad()">New squad code</button></div>
   <div class="row" style="margin-top:8px"><button onclick="invite()">Invite friends</button><button onclick="syncAll()">Sync my progress</button></div>
+  <div class="row" style="margin-top:8px"><button onclick="restoreMine()">Restore my progress from squad</button></div>
   <div class="msg">Inviting shares a message with the squad code and a link.</div>
-  <div class="msg" style="margin-top:24px">Rules: 3 mistakes ends a level. Hints add 45 s, each mistake 20 s. Stars compare your final time with a par time for the tier. Diagonal: both long diagonals must also hold 1–9. Killer: numbers in a dashed cage add up to the small number, no repeats.</div>
+  <div class="msg" style="margin-top:24px">Version 3 · Rules: 3 mistakes ends a level. Hints add 45 s, each mistake 20 s. Stars compare your final time with a par time for the tier. Diagonal: both long diagonals must also hold 1–9. Killer: numbers in a dashed cage add up to the small number, no repeats.</div>
 </section>
 
 <div class="overlay" id="ov"><div class="modal" id="ovBox"></div></div>
@@ -304,4 +306,473 @@ const Variants = (function () {
         const cand = [];
         for (const c of cells) for (const nb of nbrs(c)) if (cageOf[nb] < 0 && !(used & (1 << sol[nb])) && cand.indexOf(nb) < 0) cand.push(nb);
         if (!cand.length) break;
-        const nb = cand[Math.floor(rnd() * cand.lengt
+        const nb = cand[Math.floor(rnd() * cand.length)]; cageOf[nb] = nc; cells.push(nb); used |= 1 << sol[nb];
+      }
+      members.push(cells); nc++;
+    }
+    // merge single-cell cages into a neighbouring cage when digits stay distinct
+    for (let k = 0; k < members.length; k++) {
+      if (members[k].length !== 1) continue;
+      const c = members[k][0];
+      for (const nb of shuffle(nbrs(c), rnd)) {
+        const j = cageOf[nb];
+        if (j !== k && members[j].length < 6 && !members[j].some(x => sol[x] === sol[c])) { members[j].push(c); cageOf[c] = j; members[k] = []; break; }
+      }
+    }
+    const map = {}, out = new Int8Array(81).fill(-1), sums = []; let id = 0;
+    for (let k = 0; k < members.length; k++) {
+      if (members[k].length < 2) continue;
+      map[k] = id; let s = 0; for (const c of members[k]) { out[c] = id; s += sol[c]; } sums.push(s); id++;
+    }
+    return { cageOf: out, sums };
+  }
+
+  function genKiller(n) {
+    const t = tierOf('killer', n), rnd = mb32((Math.imul(n, 2246822519) ^ 0x5bd1e995) >>> 0);
+    const sol = solveV(new Int8Array(81), 1, rnd).sol;
+    const { cageOf, sums } = makeCages(sol, rnd, t.sizes);
+    const puz = new Int8Array(81), forced = new Uint8Array(81);
+    for (let i = 0; i < 81; i++) if (cageOf[i] < 0) { puz[i] = sol[i]; forced[i] = 1; }
+    const o = { cageOf, sums, maxNodes: 30000 };
+    for (let guard = 0; guard < 90; guard++) {
+      const r = solveV(puz, 2, null, o);
+      if (!r.aborted && r.count === 1) break;
+      let pick = -1;
+      if (r.sol2) { const diff = []; for (let i = 0; i < 81; i++) if (!puz[i] && r.sol[i] !== r.sol2[i]) diff.push(i); if (diff.length) pick = diff[Math.floor(rnd() * diff.length)]; }
+      if (pick < 0) { const c = []; for (let i = 0; i < 81; i++) if (!puz[i]) c.push(i); pick = c[Math.floor(rnd() * c.length)]; }
+      puz[pick] = sol[pick];
+    }
+    if (t.extra === 0) {   // harder tiers: strip every given that isn't needed
+      for (const i of shuffle([...Array(81).keys()], rnd)) {
+        if (!puz[i] || forced[i]) continue;
+        const d = puz[i]; puz[i] = 0; const r = solveV(puz, 2, null, o);
+        if (r.aborted || r.count !== 1) puz[i] = d;
+      }
+    } else {               // easier tiers: add a few friendly givens
+      const c = shuffle([...Array(81).keys()].filter(i => !puz[i]), rnd);
+      for (let k = 0; k < t.extra && k < c.length; k++) puz[c[k]] = sol[c[k]];
+    }
+    let clues = 0; for (let i = 0; i < 81; i++) if (puz[i]) clues++;
+    return { n, tier: t, puz, sol, cageOf, sums, clues };
+  }
+
+  // Daily challenge: classic puzzle seeded by date, harder later in the week
+  const DAILY_TIER = [5, 1, 1, 2, 2, 3, 4]; // Sun..Sat -> index into E.TIERS
+  function dailyTier(D) {
+    const d = new Date(Math.floor(D / 10000), Math.floor(D / 100) % 100 - 1, D % 100);
+    const t = E.TIERS[DAILY_TIER[d.getDay()]];
+    return Object.assign({}, t, { name: 'Daily · ' + t.name, pts: 60 });
+  }
+  function genDaily(D) {
+    const t = dailyTier(D), base = E.TIERS[DAILY_TIER[new Date(Math.floor(D / 10000), Math.floor(D / 100) % 100 - 1, D % 100).getDay()]];
+    let res;
+    for (let salt = 0; salt < 60; salt++) {
+      const rnd = mb32((Math.imul(D, 2654435761) ^ 0x7f4a7c15 ^ Math.imul(salt, 374761393)) >>> 0);
+      const sol = E.solve(new Int8Array(81), 1, rnd).sol, target = Math.round((base.hi + base.lo) / 2);
+      const puz = Int8Array.from(sol), order = shuffle([...Array(81).keys()], rnd); let clues = 81;
+      for (const i of order) {
+        if (clues <= target) break;
+        const d = puz[i]; puz[i] = 0;
+        const ok = base.tech ? E.singles(puz, base.tech === 2) : E.solve(puz, 2).count === 1;
+        if (ok) clues--; else puz[i] = d;
+      }
+      res = { n: D, tier: t, puz, sol, clues };
+      if (base.tech || !E.singles(puz, true)) break;
+    }
+    return res;
+  }
+  function generate(mode, n) { return mode === 'diagonal' ? genDiagonal(n) : genKiller(n); }
+  return { tiersOf, tierOf, generate, genDaily, dailyTier, feasible, solveV, MAX: 1000 };
+})();
+/*VARIANTS-END*/
+
+</script>
+<script>
+'use strict';
+const E = SudokuEngine, V = Variants, MAXM = 3;
+const DB0 = (typeof DEFAULT_DB === 'string') ? DEFAULT_DB : '';
+const $ = s => document.querySelector(s);
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+const fmt = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = 'none', 2200); }
+
+/* ---------- state ---------- */
+let me = LS.get('me', null);
+if (!me) { me = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: '' }; LS.set('me', me); }
+let cfg = LS.get('cfg', { db: '', group: '' });
+if (!cfg.db && DB0) cfg.db = DB0;
+let opt = Object.assign({ theme: null, dup: true, adv: true }, LS.get('opt', {}));
+let prog = LS.get('prog', {});      // key -> {t:bestFinalSeconds, s:bestStars}; keys: "5" classic, "d5" diagonal, "k5" killer, "D20261206" daily
+let MODE = LS.get('mode', 'classic');
+let G = null, timer = null, screen = 'home', page = 0, curTier = 0, lastTab = 'all', raceDismissed = LS.get('rd', '');
+
+const online = () => !!(cfg.db && cfg.group);
+const tiersOf = m => m === 'classic' ? E.TIERS : V.tiersOf(m);
+const maxOf = m => m === 'classic' ? E.MAX_LEVEL : V.MAX;
+const keyOf = (m, n) => m === 'classic' ? String(n) : m === 'diagonal' ? 'd' + n : m === 'killer' ? 'k' + n : 'D' + n;
+const tierAt = (m, n) => m === 'classic' ? E.tierOf(n) : V.tierOf(m, n);
+function ptsOfKey(k) { if (k[0] === 'D') return 60; if (k[0] === 'd') return V.tierOf('diagonal', +k.slice(1)).pts; if (k[0] === 'k') return V.tierOf('killer', +k.slice(1)).pts; return E.tierOf(+k).pts; }
+const nextLevel = m => { for (let n = 1; n <= maxOf(m); n++) if (!prog[keyOf(m, n)]) return n; return maxOf(m); };
+const totalPoints = () => Object.keys(prog).reduce((a, k) => a + prog[k].s * ptsOfKey(k), 0);
+const todayNum = () => { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
+const shiftDay = (D, k) => { const d = new Date(Math.floor(D / 10000), Math.floor(D / 100) % 100 - 1, D % 100 + k); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
+function dailyStreak() { let D = todayNum(); if (!prog['D' + D]) D = shiftDay(D, -1); let n = 0; while (prog['D' + D]) { n++; D = shiftDay(D, -1); } return n; }
+const MODE_NAME = { classic: 'Classic', diagonal: 'Diagonal', killer: 'Killer', daily: 'Daily' };
+
+/* ---------- theme & options ---------- */
+function curTheme() { return opt.theme || (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); }
+function applyTheme() {
+  const th = curTheme(); document.documentElement.dataset.theme = th;
+  document.querySelector('meta[name=theme-color]').content = th === 'light' ? '#f1f5f9' : '#0f172a';
+  $('#btnTheme').textContent = th === 'light' ? '🌙' : '☀️';
+  $('#optTheme').textContent = 'Theme: ' + (th === 'light' ? 'Light ☀️' : 'Dark 🌙') + ' (tap to switch)';
+  $('#optDup').textContent = 'Duplicates: ' + (opt.dup ? 'On' : 'Off'); $('#optAdv').textContent = 'Auto-advance: ' + (opt.adv ? 'On' : 'Off');
+}
+function toggleTheme() { opt.theme = curTheme() === 'light' ? 'dark' : 'light'; LS.set('opt', opt); applyTheme(); }
+function toggleOpt(k) { opt[k] = !opt[k]; LS.set('opt', opt); applyTheme(); if (G) render(); }
+
+/* ---------- navigation ---------- */
+function go(s) {
+  screen = s;
+  document.querySelectorAll('.screen').forEach(e => e.classList.toggle('on', e.id === 's-' + s));
+  if (s === 'home') renderHome();
+  if (s === 'levels') renderLevels();
+  if (s === 'friends') { $('#friendsOff').style.display = online() ? 'none' : 'block'; $('#friendsOn').style.display = online() ? 'block' : 'none'; if (online()) loadBoard(); }
+  if (s === 'settings') { $('#setName').value = me.name; $('#setDb').value = cfg.db; $('#setGroup').value = cfg.group; $('#setSite').value = cfg.site || ''; applyTheme(); }
+  window.scrollTo(0, 0);
+}
+function overlay(html) { $('#ovBox').innerHTML = html; $('#ov').classList.add('on'); }
+function closeOv() { $('#ov').classList.remove('on'); }
+
+/* ---------- home / levels ---------- */
+function setMode(m) { MODE = m; LS.set('mode', m); renderHome(); }
+function renderHome() {
+  $('#joinCard').style.display = online() ? 'none' : 'block'; if (!$('#jName').value) $('#jName').value = me.name;
+  const cur = LS.get('cur', null);
+  $('#btnContinue').textContent = cur ? 'Resume ' + MODE_NAME[cur.mode || 'classic'] + ' · level ' + cur.level : 'Play ' + MODE_NAME[MODE] + ' · level ' + nextLevel(MODE);
+  document.querySelectorAll('#modeTabs button').forEach(b => b.classList.toggle('on', b.dataset.m === MODE));
+  $('#modeInfo').textContent = MODE === 'diagonal' ? 'Both long diagonals (shaded) must also contain 1–9.' : MODE === 'killer' ? 'Numbers in a dashed cage add up to its small number. No repeats in a cage.' : '';
+  const D = todayNum(), dt = V.dailyTier(D), p = prog['D' + D];
+  $('#dailyCard').innerHTML = `<div class="row" style="align-items:center"><div><b>📅 Daily challenge</b><div class="msg" style="margin:2px 0 0">${dt.name.replace('Daily · ', '')} · 🔥 ${dailyStreak()} day streak</div></div>
+    <button class="primary" style="flex:none" onclick="playDaily()">${p ? '★'.repeat(p.s) + ' Again' : 'Play'}</button></div>`;
+  const T = tiersOf(MODE); let done = 0;
+  $('#tiers').innerHTML = T.map((t, i) => {
+    const total = t.to - t.from + 1; let d = 0;
+    for (let n = t.from; n <= t.to; n++) if (prog[keyOf(MODE, n)]) d++;
+    done += d;
+    return `<button class="tier" onclick="openTier(${i})"><span class="dot" style="background:${t.color}"></span>
+      <span class="meta"><b>${t.name}</b> <small>levels ${t.from}–${t.to}</small>
+      <div class="bar"><i style="width:${100 * d / total}%;background:${t.color}"></i></div></span><small>${d}/${total}</small></button>`;
+  }).join('') + `<div class="msg" style="text-align:center">${Object.keys(prog).length} solved overall · ${totalPoints()} points</div>`;
+}
+function openTier(i) { curTier = i; const t = tiersOf(MODE)[i]; const n = nextLevel(MODE); page = (n >= t.from && n <= t.to) ? Math.floor((n - t.from) / 100) : 0; go('levels'); }
+function renderLevels() {
+  const t = tiersOf(MODE)[curTier], pages = Math.ceil((t.to - t.from + 1) / 100), n0 = nextLevel(MODE);
+  $('#lvTitle').textContent = MODE_NAME[MODE] + ' · ' + t.name; $('#lvTitle').style.color = t.color;
+  $('#pgLabel').textContent = `${t.from + page * 100}–${Math.min(t.to, t.from + page * 100 + 99)}`;
+  $('#pgPrev').onclick = () => { page = (page + pages - 1) % pages; renderLevels(); };
+  $('#pgNext').onclick = () => { page = (page + 1) % pages; renderLevels(); };
+  let h = '';
+  for (let n = t.from + page * 100; n <= Math.min(t.to, t.from + page * 100 + 99); n++) {
+    const p = prog[keyOf(MODE, n)];
+    h += `<button class="lv ${p ? 'done' : ''} ${n === n0 ? 'cur' : ''}" onclick="startGame('${MODE}',${n})">${n}<small>${p ? '★'.repeat(p.s) : ''}</small></button>`;
+  }
+  $('#lvGrid').innerHTML = h;
+}
+function jump() { const n = parseInt($('#jumpNum').value); if (n >= 1 && n <= maxOf(MODE)) startGame(MODE, n); else toast('Enter 1–' + maxOf(MODE)); }
+function playNext() { const c = LS.get('cur', null); if (c) startGame(c.mode || 'classic', c.level); else startGame(MODE, nextLevel(MODE)); }
+function playDaily() { startGame('daily', todayNum()); }
+
+/* ---------- game ---------- */
+function genFor(mode, n) { return mode === 'classic' ? E.generate(n) : mode === 'daily' ? V.genDaily(n) : V.generate(mode, n); }
+function startGame(mode, n, race) {
+  closeOv();
+  $('#gTitle').textContent = mode === 'killer' ? 'Building puzzle…' : 'Loading…'; go('game'); $('#board').innerHTML = '';
+  setTimeout(() => {
+    const L = genFor(mode, n), saved = LS.get('cur', null);
+    G = { mode, n, key: keyOf(mode, n), tier: L.tier, puz: L.puz, sol: L.sol, cageOf: L.cageOf || null, sums: L.sums || null, diag: mode === 'diagonal',
+          vals: Int8Array.from(L.puz), notes: new Int16Array(81), sel: -1, mist: 0, hints: 0, time: 0, notesMode: false, undo: [], done: false, paused: false, race: race || null };
+    G.label = mode === 'daily' ? String(n).replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3') : String(n);
+    buildPeers();
+    if (saved && (saved.mode || 'classic') === mode && saved.level === n && !race) {
+      G.vals = Int8Array.from(saved.vals); G.notes = Int16Array.from(saved.notes); G.mist = saved.mist; G.hints = saved.hints; G.time = saved.time;
+    } else LS.set('cur', null);
+    $('#board').style.visibility = 'visible'; $('#btnPause').textContent = '⏸';
+    buildBoard(); render(); startTimer();
+  }, 30);
+}
+function buildPeers() {
+  const P = [];
+  for (let i = 0; i < 81; i++) {
+    const s = new Set();
+    for (let j = 0; j < 81; j++) if (j !== i && (E.R[j] === E.R[i] || E.C[j] === E.C[i] || E.B[j] === E.B[i])) s.add(j);
+    if (G.diag) { if (E.R[i] === E.C[i]) for (let k = 0; k < 9; k++) s.add(k * 10); if (E.R[i] + E.C[i] === 8) for (let k = 0; k < 9; k++) s.add(8 * k + 8); }
+    if (G.cageOf && G.cageOf[i] >= 0) for (let j = 0; j < 81; j++) if (G.cageOf[j] === G.cageOf[i]) s.add(j);
+    s.delete(i); P[i] = [...s];
+  }
+  G.peers = P;
+  // killer cage decoration
+  G.cageCls = []; G.cageFirst = {};
+  if (G.cageOf) for (let i = 0; i < 81; i++) {
+    const k = G.cageOf[i]; if (k < 0) { G.cageCls[i] = ''; continue; }
+    const r = E.R[i], c = E.C[i]; let s = ' ck';
+    if (r === 0 || G.cageOf[i - 9] !== k) s += ' cT'; if (r === 8 || G.cageOf[i + 9] !== k) s += ' cB';
+    if (c === 0 || G.cageOf[i - 1] !== k) s += ' cL'; if (c === 8 || G.cageOf[i + 1] !== k) s += ' cR';
+    G.cageCls[i] = s; if (G.cageFirst[k] === undefined) G.cageFirst[k] = i;
+  }
+}
+function buildBoard() {
+  $('#board').className = 'board' + (G.cageOf ? ' killer' : '');
+  let h = ''; for (let i = 0; i < 81; i++) h += '<div class="c" data-i="' + i + '"></div>';
+  $('#board').innerHTML = h;
+  $('#board').onclick = e => { const c = e.target.closest('.c'); if (c) { G.sel = +c.dataset.i; render(); } };
+  let p = ''; for (let d = 1; d <= 9; d++) p += `<button data-d="${d}">${d}</button>`;
+  $('#pad').innerHTML = p;
+  $('#pad').onclick = e => { const b = e.target.closest('button'); if (b) input(+b.dataset.d); };
+}
+function render() {
+  if (!G) return;
+  const cells = $('#board').children, sv = G.sel >= 0 ? G.vals[G.sel] : 0, counts = new Array(10).fill(0);
+  if (cells.length !== 81) return;
+  for (let i = 0; i < 81; i++) {
+    const el = cells[i], v = G.vals[i];
+    let cls = 'c' + (E.C[i] % 3 === 2 && E.C[i] < 8 ? ' br' : '') + (E.R[i] % 3 === 2 && E.R[i] < 8 ? ' bb' : '') + (G.cageOf ? G.cageCls[i] : '');
+    if (G.puz[i]) cls += ' g'; else if (!v) cls += ' em';
+    if (G.diag && (E.R[i] === E.C[i] || E.R[i] + E.C[i] === 8)) cls += ' dg';
+    if (v && v !== G.sol[i]) cls += ' bad'; else if (v) counts[v]++;
+    if (opt.dup && v) { for (const j of G.peers[i]) if (G.vals[j] === v) { cls += ' dup'; break; } }
+    if (G.sel >= 0) {
+      const s = G.sel;
+      if (i === s) cls += ' sel';
+      else if (v && v === sv && v === G.sol[i]) cls += ' sm';
+      else if (E.R[i] === E.R[s] || E.C[i] === E.C[s] || E.B[i] === E.B[s]) cls += ' pe';
+    }
+    el.className = cls;
+    let html = '';
+    if (G.cageOf && G.cageOf[i] >= 0 && G.cageFirst[G.cageOf[i]] === i) html += '<i class="sum">' + G.sums[G.cageOf[i]] + '</i>';
+    if (v) html += v;
+    else if (G.notes[i]) { html += '<div class="nt">'; for (let d = 1; d <= 9; d++) html += '<span>' + (G.notes[i] & (1 << d) ? d : '') + '</span>'; html += '</div>'; }
+    el.innerHTML = html;
+  }
+  document.querySelectorAll('#pad button').forEach(b => b.classList.toggle('zero', counts[+b.dataset.d] >= 9));
+  $('#gTitle').innerHTML = `<span style="color:${G.tier.color}">${G.mode === 'daily' ? G.tier.name : MODE_NAME[G.mode] + ' · ' + G.tier.name}</span><div style="font-size:12px;color:var(--mut);font-weight:400">${G.mode === 'daily' ? 'Daily ' + G.label : 'Level ' + G.label}</div>`;
+  $('#gMist').textContent = G.mist; $('#gHint').textContent = G.hints; $('#gTime').textContent = fmt(G.time);
+  $('#tNote').classList.toggle('on', G.notesMode);
+}
+function startTimer() { clearInterval(timer); timer = setInterval(() => { if (G && !G.done && !G.paused && screen === 'game' && !document.hidden) { G.time++; $('#gTime').textContent = fmt(G.time); if (G.time % 5 === 0) saveCur(); } }, 1000); }
+function saveCur() { if (G && !G.done && !G.race) LS.set('cur', { mode: G.mode, level: G.n, vals: [...G.vals], notes: [...G.notes], mist: G.mist, hints: G.hints, time: G.time }); }
+function pushUndo(i) { G.undo.push([[i, G.vals[i], G.notes[i]]]); if (G.undo.length > 200) G.undo.shift(); }
+function nextEmpty(from) { for (let k = 1; k <= 81; k++) { const j = (from + k) % 81; if (!G.vals[j]) return j; } return -1; }
+function dropNotes(i, d) { for (const j of G.peers[i]) G.notes[j] &= ~(1 << d); }
+function input(d) {
+  if (!G || G.done || G.paused || G.sel < 0) return;
+  const i = G.sel; if (G.puz[i] || G.vals[i] === G.sol[i]) return;
+  if (G.notesMode) { if (G.vals[i]) return; pushUndo(i); G.notes[i] ^= 1 << d; }
+  else {
+    pushUndo(i); G.vals[i] = d; G.notes[i] = 0;
+    if (d !== G.sol[i]) { G.mist++; if (navigator.vibrate) navigator.vibrate(60); if (G.mist >= MAXM) { render(); return lose(); } }
+    else { dropNotes(i, d); if (opt.adv) { const nx = nextEmpty(i); if (nx >= 0) G.sel = nx; } }
+  }
+  render(); saveCur(); checkWin(); raceReport();
+}
+function erase() { if (!G || G.done || G.sel < 0) return; const i = G.sel; if (G.puz[i] || G.vals[i] === G.sol[i]) return; if (!G.vals[i] && !G.notes[i]) return; pushUndo(i); G.vals[i] = 0; G.notes[i] = 0; render(); saveCur(); }
+function undo() { if (!G || G.done || !G.undo.length) return; const b = G.undo.pop(); for (const [i, v, n] of b) { G.vals[i] = v; G.notes[i] = n; } G.sel = b[0][0]; render(); saveCur(); }
+function toggleNotes() { G.notesMode = !G.notesMode; render(); }
+function autoNotes() {
+  if (!G || G.done || G.paused) return;
+  const batch = [];
+  for (let i = 0; i < 81; i++) {
+    if (G.vals[i]) continue;
+    let m = 0x3FE;
+    for (const j of G.peers[i]) if (G.vals[j] && G.vals[j] === G.sol[j]) m &= ~(1 << G.vals[j]);
+    if (G.cageOf && G.cageOf[i] >= 0) {   // drop digits that can't complete the cage sum
+      const k = G.cageOf[i]; let used = 0, left = G.sums[k], r = 0;
+      for (let j = 0; j < 81; j++) if (G.cageOf[j] === k) { if (G.vals[j] && G.vals[j] === G.sol[j]) { used |= 1 << G.vals[j]; left -= G.vals[j]; } else r++; }
+      for (let d = 1; d <= 9; d++) if ((m & (1 << d)) && !V.feasible(0x3FE & ~(used | (1 << d)), r - 1, left - d)) m &= ~(1 << d);
+    }
+    if (G.notes[i] !== m) { batch.push([i, G.vals[i], G.notes[i]]); G.notes[i] = m; }
+  }
+  if (batch.length) { G.undo.push(batch); toast('Notes filled — tap Undo to revert'); } else toast('Notes are already up to date');
+  render(); saveCur();
+}
+function hint() {
+  if (!G || G.done) return;
+  let i = G.sel;
+  if (i < 0 || G.vals[i] === G.sol[i]) { const c = []; for (let k = 0; k < 81; k++) if (G.vals[k] !== G.sol[k]) c.push(k); if (!c.length) return; i = c[0]; }
+  pushUndo(i); G.vals[i] = G.sol[i]; G.notes[i] = 0; G.sel = i; G.hints++;
+  dropNotes(i, G.sol[i]);
+  if (opt.adv) { const nx = nextEmpty(i); if (nx >= 0) G.sel = nx; }
+  render(); saveCur(); checkWin(); raceReport();
+}
+function togglePause() { if (!G || G.done) return; G.paused = !G.paused; $('#board').style.visibility = G.paused ? 'hidden' : 'visible'; $('#btnPause').textContent = G.paused ? '▶' : '⏸'; }
+function leaveGame() { saveCur(); go('home'); }
+function filled() { let f = 0, t = 0; for (let i = 0; i < 81; i++) if (!G.puz[i]) { t++; if (G.vals[i] === G.sol[i]) f++; } return Math.round(100 * f / t); }
+function retry() { const r = window._retry; if (r) startGame(r.mode, r.n, r.race); }
+
+function lose() {
+  G.done = true; LS.set('cur', null); window._retry = { mode: G.mode, n: G.n, race: G.race };
+  overlay(`<h2>Out of lives 💔</h2><div class="sub">3 mistakes</div>
+    <button class="primary full" onclick="retry()">Try again</button>
+    <button class="full" onclick="closeOv();go('home')">Menu</button>`);
+}
+function checkWin() {
+  for (let i = 0; i < 81; i++) if (G.vals[i] !== G.sol[i]) return;
+  G.done = true; LS.set('cur', null);
+  const t = G.tier, fin = G.time + 20 * G.mist + 45 * G.hints, key = G.key;
+  const stars = fin <= t.par * 0.5 ? 3 : fin <= t.par ? 2 : 1;
+  const old = prog[key], improved = !old || fin < old.t || stars > old.s;
+  if (improved) { prog[key] = { t: Math.min(fin, old ? old.t : 1e9), s: Math.max(stars, old ? old.s : 0) }; LS.set('prog', prog); }
+  raceReport(true, fin);
+  if (improved) pushScore(key);
+  const isDaily = G.mode === 'daily', nxt = G.n + 1, hasNext = !isDaily && nxt <= maxOf(G.mode);
+  overlay(`<h2>Solved! 🎉</h2><div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>
+    <div class="sub">Time ${fmt(G.time)} · ${G.mist} mistakes · ${G.hints} hints<br><b style="color:var(--txt)">Final ${fmt(fin)}</b> (par ${fmt(t.par)})${isDaily ? '<br>🔥 ' + dailyStreak() + ' day streak' : ''}</div>
+    ${online() ? '<div class="msg">Score sent to your squad.</div>' : ''}
+    ${hasNext ? `<button class="primary full" onclick="startGame('${G.mode}',${nxt})">Next level</button>` : ''}
+    ${online() ? `<button class="full" onclick="seeTimes()">See times</button>` : ''}
+    <button class="full" onclick="closeOv();go('home')">Menu</button>`);
+}
+function seeTimes() {
+  closeOv(); const m = G.mode, n = G.n; go('friends');
+  if (m === 'daily') tab('daily'); else { $('#lbMode').value = m; $('#lbLevel').value = n; tab('lvl'); }
+}
+
+/* ---------- Firebase (REST, no SDK) ---------- */
+function url(path) { return cfg.db.replace(/\/+$/, '') + '/groups/' + encodeURIComponent(cfg.group) + path + '.json'; }
+async function fb(method, path, body) {
+  if (!online()) return null;
+  try { const r = await fetch(url(path), { method, body: body === undefined ? undefined : JSON.stringify(body) }); return r.ok ? await r.json() : null; }
+  catch (e) { return null; }
+}
+async function pushScore(key) {
+  if (!online() || !me.name) return;
+  const upd = {}; upd['players/' + me.id] = { n: me.name, p: totalPoints(), s: Object.keys(prog).length, ts: Date.now() };
+  upd['levels/' + key + '/' + me.id] = { n: me.name, t: prog[key].t, s: prog[key].s };
+  await fb('PATCH', '', upd);
+}
+async function syncAll() {
+  if (!online()) return toast('Set DB URL and squad code first');
+  const upd = {}; upd['players/' + me.id] = { n: me.name, p: totalPoints(), s: Object.keys(prog).length, ts: Date.now() };
+  for (const k in prog) upd['levels/' + k + '/' + me.id] = { n: me.name, t: prog[k].t, s: prog[k].s };
+  const r = await fb('PATCH', '', upd); toast(r ? 'Progress synced ✓' : 'Could not reach database');
+}
+function tab(t) {
+  lastTab = t;
+  for (const [k, id] of [['all', 'All'], ['daily', 'Daily'], ['lvl', 'Lvl']]) { $('#tab' + id).classList.toggle('on', t === k); $('#board' + id).style.display = t === k ? 'block' : 'none'; }
+  loadBoard();
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function timesTable(d, empty) {
+  if (!d) return '<div class="msg">' + empty + '</div>';
+  const arr = Object.entries(d).map(([id, v]) => ({ id, ...v })).sort((a, b) => a.t - b.t);
+  return '<table><tr><th>#</th><th>Player</th><th>Stars</th><th>Final time</th></tr>' +
+    arr.map((p, i) => `<tr class="${p.id === me.id ? 'me' : ''}"><td>${i + 1}</td><td>${esc(p.n)}</td><td>${'★'.repeat(p.s)}</td><td>${fmt(p.t)}</td></tr>`).join('') + '</table>';
+}
+async function loadBoard() {
+  if (!online()) return;
+  if (lastTab === 'all') {
+    $('#boardAll').innerHTML = '<div class="msg">Loading…</div>';
+    const d = await fb('GET', '/players'); if (!d) { $('#boardAll').innerHTML = '<div class="msg">No data yet (or offline).</div>'; return; }
+    const arr = Object.entries(d).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.p - a.p || b.s - a.s);
+    $('#boardAll').innerHTML = '<table><tr><th>#</th><th>Player</th><th>Solved</th><th>Points</th></tr>' +
+      arr.map((p, i) => `<tr class="${p.id === me.id ? 'me' : ''}"><td>${i + 1}</td><td>${esc(p.n)}</td><td>${p.s}</td><td>${p.p}</td></tr>`).join('') + '</table>';
+  } else if (lastTab === 'daily') {
+    const D = todayNum(); $('#boardDaily').innerHTML = '<div class="msg">Loading…</div>';
+    const d = await fb('GET', '/levels/D' + D);
+    $('#boardDaily').innerHTML = `<div class="msg" style="margin:0 0 6px">Today's challenge · ${V.dailyTier(D).name.replace('Daily · ', '')} · 🔥 ${dailyStreak()} day streak</div>` + timesTable(d, 'Nobody has finished today\'s challenge yet. Be first!');
+  } else {
+    const n = parseInt($('#lbLevel').value) || LS.get('lastLb', 1), m = $('#lbMode').value; $('#lbLevel').value = n; LS.set('lastLb', n);
+    $('#lvlTable').innerHTML = '<div class="msg">Loading…</div>';
+    const d = await fb('GET', '/levels/' + keyOf(m, n));
+    $('#lvlTable').innerHTML = timesTable(d, 'Nobody has solved ' + MODE_NAME[m] + ' level ' + n + ' yet.');
+  }
+}
+
+/* ---------- live race (Classic levels) ---------- */
+async function startRace() {
+  const n = parseInt($('#lbLevel').value); if (!(n >= 1 && n <= E.MAX_LEVEL)) return toast('Enter a Classic level 1–10000');
+  const race = { id: Date.now().toString(36), level: n, by: me.name || 'Someone', ts: Date.now() };
+  await fb('PUT', '/race', race); raceDismissed = race.id; LS.set('rd', raceDismissed);
+  startGame('classic', n, race);
+}
+function joinRace() { const r = window._race; if (!r) return; raceDismissed = r.id; LS.set('rd', r.id); startGame('classic', r.level, r); }
+let lastReport = 0;
+async function raceReport(done, fin) {
+  if (!G || !G.race || !online()) return; const now = Date.now();
+  if (!done && now - lastReport < 2500) return; lastReport = now;
+  fb('PUT', '/raceProg/' + G.race.id + '/' + me.id, { n: me.name || 'Player', f: done ? 100 : filled(), d: !!done, t: done ? fin : null });
+}
+async function poll() {
+  if (!online() || document.hidden) return;
+  if (screen === 'home' || screen === 'friends') {
+    const r = await fb('GET', '/race');
+    const b = $('#raceBanner');
+    if (r && r.id !== raceDismissed && Date.now() - r.ts < 3600e3) {
+      window._race = r; b.innerHTML = `🏁 <b>${esc(r.by)}</b> started a race on Classic level ${r.level}<button class="primary full" onclick="joinRace()">Join race</button>`; b.classList.add('on');
+    } else b.classList.remove('on');
+  }
+  if (screen === 'game' && G && G.race) {
+    const d = await fb('GET', '/raceProg/' + G.race.id);
+    if (d) $('#raceBars').innerHTML = Object.entries(d).filter(([id]) => id !== me.id).map(([id, v]) =>
+      `<div><span style="width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(v.n)}</span><span class="bar"><i style="width:${v.f}%;background:${v.d ? 'var(--ok)' : 'var(--blue)'}"></i></span><span>${v.d ? '✓ ' + fmt(v.t) : v.f + '%'}</span></div>`).join('');
+  }
+}
+setInterval(poll, 4000);
+
+/* ---------- settings / squad ---------- */
+async function restoreProgress() {
+  const pl = await fb('GET', '/players');
+  if (pl && me.name) { const hit = Object.entries(pl).find(([id, v]) => v && v.n && v.n.toLowerCase() === me.name.toLowerCase()); if (hit) { me.id = hit[0]; LS.set('me', me); } }
+  const lv = await fb('GET', '/levels'); let c = 0;
+  if (lv) for (const k in lv) { const r = lv[k] && lv[k][me.id]; if (r && (!prog[k] || r.t < prog[k].t)) { prog[k] = { t: r.t, s: r.s }; c++; } }
+  LS.set('prog', prog); return c;
+}
+async function restoreMine() {
+  if (!online()) return toast('Join or create a squad first');
+  me.name = $('#setName').value.trim().slice(0, 14) || me.name; LS.set('me', me);
+  if (!me.name) return toast('Enter your name first');
+  const c = await restoreProgress(); toast(c ? 'Restored ' + c + ' levels ✓' : 'Nothing new to restore');
+}
+async function joinSquad() {
+  const name = $('#jName').value.trim().slice(0, 14), code = $('#jCode').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!name) return toast('Enter your name'); if (code.length < 3) return toast('Enter the squad code');
+  if (!cfg.db && !DB0) return toast('This app has no squad server set up yet');
+  const old = cfg; cfg = { site: old.site || '', db: old.db || DB0, group: code };
+  toast('Checking…'); const d = await fb('GET', '/players');
+  if (d === null) { cfg = old; return toast('No squad found with that code, or no internet'); }
+  me.name = name; LS.set('me', me); LS.set('cfg', cfg); const rc = await restoreProgress(); await syncAll(); if (rc) toast('Restored ' + rc + ' levels ✓'); toast('Joined squad ' + code); renderHome();
+}
+function saveSettings() {
+  me.name = $('#setName').value.trim().slice(0, 14); LS.set('me', me);
+  cfg = { site: $('#setSite').value.trim(), db: $('#setDb').value.trim(), group: $('#setGroup').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') }; LS.set('cfg', cfg);
+  toast('Saved'); if (online() && me.name) syncAll();
+}
+function newSquad() { const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 5; i++) c += a[Math.floor(Math.random() * a.length)]; $('#setGroup').value = c; }
+async function invite() {
+  saveSettings(); if (!online()) return toast('Add DB URL and squad code first');
+  const base = (location.hostname === 'localhost' && cfg.site) ? cfg.site : location.href.split('#')[0];
+  if (/localhost/.test(base)) return toast('Add your Game web link in Settings first');
+  const b64 = btoa(JSON.stringify({ db: cfg.db, group: cfg.group })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const link = base.split('#')[0] + '#j=' + b64;
+  const txt = 'Join my Sudoku Squad! Squad code: ' + cfg.group + '\n' + link;
+  try { if (navigator.share) { await navigator.share({ title: 'Sudoku Squad', text: txt }); return; } } catch (e) {}
+  try { await navigator.clipboard.writeText(txt); toast('Invite copied'); } catch (e) { prompt('Copy this:', txt); }
+}
+function checkInvite() {
+  const m = location.hash.match(/j=([^&]+)/); if (!m) return;
+  try {
+    const x = decodeURIComponent(m[1]).replace(/-/g, '+').replace(/_/g, '/'); const j = JSON.parse(atob(x + '==='.slice((x.length + 3) % 4)));
+    if (j.db && j.group) { cfg = { db: j.db, group: j.group }; LS.set('cfg', cfg); history.replaceState(null, '', location.pathname); toast('Joined squad ' + j.group); if (!me.name) go('settings'); }
+  } catch (e) {}
+}
+
+/* ---------- boot ---------- */
+applyTheme(); checkInvite(); go(screen === 'settings' ? 'settings' : 'home');
+if (!me.name && !location.hash) setTimeout(() => { if (screen === 'home') toast('Tip: set your name in Settings'); }, 1500);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
